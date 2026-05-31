@@ -1,8 +1,8 @@
-# agentid
+# proveyouragent
 
 Cryptographic identity for AI agents.
 
-agentid gives each agent a keypair, a signed identity document, and a way to prove on every request that the request actually came from that agent. Services verify agent requests before processing them. Stolen tokens are useless without the private key.
+proveyouragent gives each agent a keypair, a signed identity document, and a way to prove on every request that the request actually came from that agent. Services verify agent requests before processing them. Stolen tokens are useless without the private key.
 
 Built on Ed25519, OAuth 2.0 Dynamic Client Registration (RFC 7591), and DPoP (RFC 9449).
 
@@ -17,14 +17,14 @@ AI agents call APIs, read databases, write files, and send emails. Most do this 
 - what the agent is actually allowed to do
 - whether the request was replayed from a stolen token
 
-agentid solves this with a small set of primitives that compose together.
+proveyouragent solves this with a small set of primitives that compose together.
 
 ---
 
 ## Install
 
 ```bash
-pip install agentid
+pip install proveyouragent
 ```
 
 ---
@@ -34,7 +34,7 @@ pip install agentid
 **Give your agent an identity:**
 
 ```python
-from agentid import generate_keypair, save_keypair, create_software_statement
+from proveyouragent import generate_keypair, save_keypair, create_software_statement
 
 key = generate_keypair()
 save_keypair(key)
@@ -51,7 +51,7 @@ statement = create_software_statement(
 **Sign every request:**
 
 ```python
-from agentid import create_dpop_proof
+from proveyouragent import create_dpop_proof
 
 proof = create_dpop_proof(key, method="GET", uri="https://api.acme.com/invoices")
 
@@ -68,7 +68,7 @@ response = httpx.get(
 
 ```python
 from fastapi import FastAPI, Request
-from agentid.middleware import AgentIDMiddleware, verify_agent
+from proveyouragent.middleware import AgentIDMiddleware, verify_agent
 
 app = FastAPI()
 
@@ -107,7 +107,6 @@ statement = create_software_statement(
 Bearer tokens can be stolen and replayed. DPoP (RFC 9449) binds each token to the agent's private key. Every request includes a fresh proof signed by the key, covering the HTTP method and URI. A stolen token is useless without the private key.
 
 ```python
-# Create a fresh proof for each request
 proof = create_dpop_proof(
     private_key=key,
     method="GET",
@@ -125,7 +124,7 @@ The service checks four things on every request:
 4. The DPoP proof is fresh, matches this request, and has not been used before
 
 ```python
-from agentid import verify_agent_request, VerifiedAgent, VerificationError
+from proveyouragent import verify_agent_request, VerifiedAgent, VerificationError
 
 result = verify_agent_request(
     software_statement=statement,
@@ -137,9 +136,9 @@ result = verify_agent_request(
 )
 
 if isinstance(result, VerifiedAgent):
-    print(result.agent_name)     # billing-agent
+    print(result.agent_name)      # billing-agent
     print(result.operator_domain) # acme.com
-    print(result.scopes)         # ['invoices:read']
+    print(result.scopes)          # ['invoices:read']
 ```
 
 ### FastAPI middleware
@@ -147,7 +146,7 @@ if isinstance(result, VerifiedAgent):
 The middleware handles verification automatically on every route. Verified agent details are attached to `request.state.agent`.
 
 ```python
-from agentid.middleware import AgentIDMiddleware, verify_agent
+from proveyouragent.middleware import AgentIDMiddleware, verify_agent
 
 def get_public_key(operator_domain: str):
     # Return the Ed25519PublicKey for this operator
@@ -157,13 +156,12 @@ def get_public_key(operator_domain: str):
 app.add_middleware(
     AgentIDMiddleware,
     get_public_key=get_public_key,
-    exclude_paths=["/health", "/docs"],  # skip verification on these
+    exclude_paths=["/health", "/docs"],
 )
 
 @app.get("/invoices")
 def list_invoices(request: Request):
     agent = verify_agent(request, required_scope="invoices:read")
-    # agent.agent_name, agent.scopes, agent.operator_domain, etc.
     return {"invoices": [...]}
 ```
 
@@ -172,7 +170,7 @@ def list_invoices(request: Request):
 Orchestrator agents can delegate a subset of their permissions to sub-agents. The chain is cryptographically linked. Scopes can only shrink as they pass down the chain.
 
 ```python
-from agentid.delegation import create_root_mandate, create_delegation, verify_delegation_chain
+from proveyouragent.delegation import create_root_mandate, create_delegation, verify_delegation_chain
 
 # Human authorises orchestrator
 root = create_root_mandate(
@@ -223,8 +221,8 @@ The default replay cache is in-memory. It works for single-process deployments b
 For production, use Redis:
 
 ```python
-from agentid.cache import RedisCache
-from agentid.middleware import AgentIDMiddleware
+from proveyouragent.cache import RedisCache
+from proveyouragent.middleware import AgentIDMiddleware
 
 app.add_middleware(
     AgentIDMiddleware,
@@ -236,7 +234,7 @@ app.add_middleware(
 Or pass a cache directly to `verify_agent_request`:
 
 ```python
-from agentid.cache import RedisCache
+from proveyouragent.cache import RedisCache
 
 cache = RedisCache(url="redis://localhost:6379")
 
