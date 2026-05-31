@@ -1,0 +1,14 @@
+# Agent private keys — NEVER commit these
+.agentid/
+
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.agentid-server/
+.DS_Store
