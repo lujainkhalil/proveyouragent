@@ -23,7 +23,9 @@ When something goes wrong, you cannot identify which agent caused it, reconstruc
 
 ## Install
 
+```bash
 pip install proveyouragent
+```
 
 ---
 
@@ -31,6 +33,7 @@ pip install proveyouragent
 
 **Give your agent an identity:**
 
+```python
 from proveyouragent import generate_keypair, save_keypair, create_software_statement
 
 key = generate_keypair()
@@ -43,9 +46,11 @@ statement = create_software_statement(
     agent_version="1.0.0",
     scopes=["invoices:read", "payments:write"],
 )
+```
 
 **Sign every request:**
 
+```python
 from proveyouragent import create_dpop_proof
 
 proof = create_dpop_proof(key, method="GET", uri="https://api.acme.com/invoices")
@@ -57,9 +62,11 @@ response = httpx.get(
         "X-Agent-DPoP": proof,
     }
 )
+```
 
 **Verify on the server:**
 
+```python
 from fastapi import FastAPI, Request
 from proveyouragent.middleware import AgentIDMiddleware, verify_agent
 
@@ -71,6 +78,7 @@ app.add_middleware(AgentIDMiddleware, get_public_key=my_key_resolver)
 def list_invoices(request: Request):
     agent = verify_agent(request, required_scope="invoices:read")
     return {"agent": agent.agent_name, "invoices": [...]}
+```
 
 ---
 
@@ -82,6 +90,7 @@ Every agent gets an Ed25519 keypair. The private key never leaves the agent. The
 
 The agent's identity document is a signed JWT called a software statement. It declares who owns the agent, what the agent is allowed to do, and where to find the public key.
 
+```python
 statement = create_software_statement(
     private_key=key,
     operator_domain="acme.com",       # who is accountable for this agent
@@ -91,25 +100,34 @@ statement = create_software_statement(
     model="claude-sonnet-4-6",        # optional
     prompt_hash="sha256:abc123",      # optional, for version tracking
 )
+```
 
 ### Request signing with DPoP
 
 Bearer tokens can be stolen and replayed. DPoP (RFC 9449) binds each token to the agent's private key. Every request includes a fresh proof signed by the key, covering the HTTP method and URI. A stolen token is useless without the private key.
 
+```python
 proof = create_dpop_proof(
     private_key=key,
     method="GET",
     uri="https://api.acme.com/invoices",
 )
+```
 
 ### Payload signing
 
 DPoP covers the HTTP method and URI. To also protect the request body, use HTTP Message Signatures (RFC 9421):
 
+```python
 from proveyouragent import sign_request_body, verify_request_body
 
 # Sign
-headers = sign_request_body(key, method="POST", uri="https://api.acme.com/tasks", body=payload)
+headers = sign_request_body(
+    key,
+    method="POST",
+    uri="https://api.acme.com/tasks",
+    body=payload,
+)
 
 # Verify
 result = verify_request_body(
@@ -119,6 +137,7 @@ result = verify_request_body(
     body=payload,
     public_key=public_key,
 )
+```
 
 Task payload modification in transit is detected and rejected.
 
@@ -131,6 +150,7 @@ The service checks four things on every request:
 3. The agent has the required scope
 4. The DPoP proof is fresh, matches this request, and has not been used before
 
+```python
 from proveyouragent import verify_agent_request, VerifiedAgent, VerificationError
 
 result = verify_agent_request(
@@ -146,11 +166,13 @@ if isinstance(result, VerifiedAgent):
     print(result.agent_name)      # billing-agent
     print(result.operator_domain) # acme.com
     print(result.scopes)          # ['invoices:read']
+```
 
 ### FastAPI middleware
 
-The middleware handles verification automatically on every route. Verified agent details are attached to request.state.agent.
+The middleware handles verification automatically on every route. Verified agent details are attached to `request.state.agent`.
 
+```python
 from proveyouragent.middleware import AgentIDMiddleware, verify_agent
 
 def get_public_key(operator_domain: str):
@@ -166,11 +188,13 @@ app.add_middleware(
 def list_invoices(request: Request):
     agent = verify_agent(request, required_scope="invoices:read")
     return {"invoices": [...]}
+```
 
 ### Server-side nonce tracking
 
 For stronger replay protection in distributed systems, use server-side nonces instead of timestamp-based validation:
 
+```python
 from proveyouragent.nonce import NonceStore
 
 nonce_store = NonceStore(ttl_seconds=300)
@@ -179,10 +203,16 @@ nonce_store = NonceStore(ttl_seconds=300)
 nonce = nonce_store.issue()
 
 # Agent includes the nonce in the DPoP proof
-proof = create_dpop_proof(key, method="GET", uri="https://api.acme.com/invoices", nonce=nonce)
+proof = create_dpop_proof(
+    key,
+    method="GET",
+    uri="https://api.acme.com/invoices",
+    nonce=nonce,
+)
 
 # Server validates and consumes the nonce
 result = verify_agent_request(..., nonce_store=nonce_store)
+```
 
 Each nonce is single-use. Replayed or fabricated nonces are rejected regardless of timestamp.
 
@@ -190,6 +220,7 @@ Each nonce is single-use. Replayed or fabricated nonces are rejected regardless 
 
 Orchestrator agents can delegate a subset of their permissions to sub-agents. The chain is cryptographically linked. Scopes can only shrink as they pass down the chain.
 
+```python
 from proveyouragent.delegation import create_root_mandate, create_delegation, verify_delegation_chain
 
 # Human authorises orchestrator
@@ -222,16 +253,21 @@ result = verify_delegation_chain(
 print(result.human_principal)    # alice@acme.com
 print(result.delegate_agent_id)  # acme.com/summariser
 print(result.depth)              # 1
+```
 
 Scope escalation is rejected immediately:
 
+```python
+# This returns a DelegationError, not a token
 create_delegation(..., scopes=["invoices:read", "admin:delete"])
 # DelegationError: Cannot delegate scopes not present in parent token: {'admin:delete'}
+```
 
 ### Per-token revocation
 
 Revoke a single compromised token without affecting sibling chains:
 
+```python
 from proveyouragent.delegation import RevocationRegistry
 
 registry = RevocationRegistry()
@@ -241,6 +277,7 @@ registry.revoke(token_jti)
 
 # Verify respects revocation — sibling chains are unaffected
 result = verify_delegation_chain(..., revocation_registry=registry)
+```
 
 Revoking a parent token automatically blocks all its children. Revoking a leaf token leaves sibling chains intact.
 
@@ -252,7 +289,7 @@ The private key is generated and returned once. It is never stored by proveyoura
 
 For the guarantee to hold, the private key must not live in the same process as the agent. A key co-located with the agent reduces to the shared-secret problem with extra steps.
 
-Recommended: store keys in a secrets manager (AWS Secrets Manager, HashiCorp Vault, GCP Secret Manager) and inject at runtime via environment variable or mounted secret.
+**Recommended:** store keys in a secrets manager (AWS Secrets Manager, HashiCorp Vault, GCP Secret Manager) and inject at runtime via environment variable or mounted secret.
 
 ---
 
@@ -260,6 +297,7 @@ Recommended: store keys in a secrets manager (AWS Secrets Manager, HashiCorp Vau
 
 The default replay cache is in-memory. For production use Redis:
 
+```python
 from proveyouragent.cache import RedisCache
 from proveyouragent.middleware import AgentIDMiddleware
 
@@ -268,6 +306,7 @@ app.add_middleware(
     get_public_key=get_public_key,
     cache=RedisCache(url="redis://localhost:6379"),
 )
+```
 
 ---
 
@@ -289,7 +328,7 @@ app.add_middleware(
 
 ## Known limitations
 
-**Payload signing is opt-in.** DPoP alone does not cover the request body. Use sign_request_body for endpoints where payload integrity matters.
+**Payload signing is opt-in.** DPoP alone does not cover the request body. Use `sign_request_body` for endpoints where payload integrity matters.
 
 **In-memory nonce store does not survive restarts.** Use a Redis-backed store in production multi-process deployments.
 
@@ -299,37 +338,41 @@ app.add_middleware(
 
 ## Running the examples
 
+```bash
 # Terminal 1
 uvicorn examples.server:app --reload
 
 # Terminal 2
 python examples/client.py
+```
 
 ---
 
 ## Running the tests
 
+```bash
 pytest tests/ -v
+```
 
 ---
 
 ## Design decisions
 
-**Ed25519 only.** No algorithm negotiation. Ed25519 is fast, has small keys, and has no known weaknesses.
+**Ed25519 only.** No algorithm negotiation. Ed25519 is fast, has small keys, and has no known weaknesses. Supporting multiple algorithms adds complexity and attack surface.
 
-**No blockchain, no DID infrastructure.** DNS is the trust anchor. Operators publish their public key at a well-known URL on their domain.
+**No blockchain, no DID infrastructure.** DNS is the trust anchor. Operators publish their public key at a well-known URL on their domain. Every developer already knows how DNS works.
 
-**Errors as values, not exceptions.** verify_agent_request returns a VerifiedAgent or a VerificationError. No try/except needed in normal usage.
+**Errors as values, not exceptions.** `verify_agent_request` returns a `VerifiedAgent` or a `VerificationError`. No try/except needed in normal usage. The error always includes a human-readable reason.
 
-**Replay cache is pluggable.** In-memory for development, Redis for production.
+**Replay cache is pluggable.** The default in-memory cache works for development. Redis works for production. Any backend that implements `ReplayCache` works.
 
-**Transport-agnostic.** The DPoP proof covers HTTP method and URI. Not tied to a specific orchestration framework.
+**Transport-agnostic.** The DPoP proof covers HTTP method and URI. Not tied to a specific orchestration framework or transport layer.
 
 ---
 
 ## Part of Agentis
 
-proveyouragent is the request-signing layer of Agentis, a trust and identity platform for AI agents. Agentis handles organisation verification, DID issuance, the public agent registry, and the verifiable audit layer. proveyouragent handles cryptographic request signing.
+proveyouragent is the request-signing layer of [Agentis](https://agentis.dev) — a trust and identity platform for AI agents. Agentis handles organisation verification, DID issuance, the public agent registry, and the verifiable audit layer. proveyouragent handles cryptographic request signing.
 
 Use proveyouragent standalone for within-operator agent authentication. Use Agentis when you need cross-organisation trust, a public agent registry, or an independently verifiable audit trail.
 
@@ -338,13 +381,13 @@ Use proveyouragent standalone for within-operator agent authentication. Use Agen
 ## Changelog
 
 ### 0.2.0
-- Payload signing via HTTP Message Signatures (RFC 9421): request body modification in transit is now detected
-- Server-side nonce tracking: replay protection that works correctly in distributed systems with clock drift
-- Per-token mid-chain revocation: a compromised agent can be revoked without affecting sibling chains
+- Payload signing via HTTP Message Signatures (RFC 9421) — request body modification in transit is now detected
+- Server-side nonce tracking — replay protection that works correctly in distributed systems with clock drift
+- Per-token mid-chain revocation — a compromised agent can be revoked without affecting sibling chains
 - 87 tests passing
 
 ### 0.1.1
-- PyPI metadata fixes, author, homepage, description
+- PyPI metadata fixes — author, homepage, description
 
 ### 0.1.0
 - Initial release
