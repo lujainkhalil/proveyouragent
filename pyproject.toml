@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 
 name = "proveyouragent"
 
-version = "0.1.1"
+version = "0.2.1"
 
 description = "Accountability infrastructure for AI agents"
 
