@@ -1,10 +1,10 @@
 # proveyouragent
 
-Cryptographic identity for AI agents.
+Accountability infrastructure for AI agents. Prove who acted, under what authority, and reconstruct the full delegation chain long after the fact.
 
 proveyouragent gives each agent a keypair, a signed identity document, and a way to prove on every request that the request actually came from that agent. Services verify agent requests before processing them. Stolen tokens are useless without the private key.
 
-Built on Ed25519, OAuth 2.0 Dynamic Client Registration (RFC 7591), and DPoP (RFC 9449).
+Transport-agnostic. Built on Ed25519, OAuth 2.0 Dynamic Client Registration (RFC 7591), and DPoP (RFC 9449). No blockchain, no DID infrastructure — DNS is the trust anchor.
 
 ---
 
@@ -17,7 +17,7 @@ AI agents call APIs, read databases, write files, and send emails. Most do this 
 - what the agent is actually allowed to do
 - whether the request was replayed from a stolen token
 
-proveyouragent solves this with a small set of primitives that compose together.
+When something goes wrong, you cannot identify which agent caused it, reconstruct what it was authorised to do, or prove the request was not tampered with in transit. proveyouragent solves this.
 
 ---
 
@@ -214,6 +214,16 @@ create_delegation(..., scopes=["invoices:read", "admin:delete"])
 
 ---
 
+## Key custody
+
+The private key is generated and returned once. It is never stored by proveyouragent.
+
+For the guarantee to hold, the private key must not live in the same process as the agent. A key co-located with the agent reduces to the shared-secret problem with extra steps — if the process is compromised, the attacker has both the token and the key.
+
+**Recommended:** store keys in a secrets manager (AWS Secrets Manager, HashiCorp Vault, GCP Secret Manager) and inject at runtime via environment variable or mounted secret. The agent loads the key at startup and holds it in memory only.
+
+---
+
 ## Replay cache
 
 The default replay cache is in-memory. It works for single-process deployments but will not survive a restart or work across multiple processes.
@@ -260,6 +270,16 @@ result = verify_agent_request(
 
 ---
 
+## Known limitations
+
+**Mid-chain revocation.** Revoking a compromised token currently revokes at the operator level, which kills all downstream delegations. Per-token revocation is not yet implemented. If a mid-chain agent is compromised, the current mitigation is to revoke and reissue at the operator level.
+
+**Replay protection window.** Replay protection is timestamp-based with a 60-second tolerance. The jti is tracked to prevent exact replay within that window. In distributed systems with clock drift, this window may behave unexpectedly. Server-side nonce tracking is on the roadmap and will be stronger than timestamp-based validation.
+
+**Payload signing.** DPoP covers the HTTP method and URI. The request body is not signed. Task payload modification in transit is not currently prevented at the DPoP layer. If payload integrity is required, sign the payload separately and include the signature as a header.
+
+---
+
 ## Running the examples
 
 ```bash
@@ -290,8 +310,12 @@ pytest tests/ -v
 
 **Replay cache is pluggable.** The default in-memory cache works for development. Redis works for production. Any backend that implements `ReplayCache` works.
 
+**Transport-agnostic.** The DPoP proof covers HTTP method and URI. The library is not tied to a specific orchestration framework or transport layer.
+
 ---
 
-## License
+## Part of Agentis
 
-MIT
+proveyouragent is the request-signing layer of [Agentis](https://agentis.dev) — a trust and identity platform for AI agents. Agentis handles organisation verification, DID issuance, the public agent registry, and the verifiable audit layer. proveyouragent handles cryptographic request signing.
+
+Use proveyouragent standalone for within-operator agent authentication. Use Agentis when you need cross-organisation trust, a public agent registry, or an independently verifiable audit trail.
