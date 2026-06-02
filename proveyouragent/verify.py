@@ -26,7 +26,8 @@ from typing import Optional
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.exceptions import InvalidSignature
 from proveyouragent.dpop import extract_public_key_from_dpop
-from proveyouragent.cache import ReplayCache, MemoryCache
+from proveyouragent.cache import ReplayCache, MemoryCache, NonceStore
+from proveyouragent.http_sig import verify_request_signature
 
 
 # Default cache — memory-based, fine for development
@@ -66,6 +67,11 @@ def verify_agent_request(
     required_scope: Optional[str] = None,
     max_age_seconds: int = 60,
     cache: Optional[ReplayCache] = None,
+    body: Optional[bytes] = None,
+    signature_input: Optional[str] = None,
+    signature: Optional[str] = None,
+    content_digest_header: Optional[str] = None,
+    nonce_store: Optional[NonceStore] = None,
 ) -> VerifiedAgent | VerificationError:
     """
     Verify an incoming agent request.
@@ -74,16 +80,26 @@ def verify_agent_request(
     if everything checks out, or a VerificationError with a reason.
 
     Args:
-        software_statement:  The JWT from the agent's identity.py
-        dpop_proof:          The JWT from the agent's dpop.py
-        method:              HTTP method of this request e.g. "GET"
-        uri:                 Full URI of this request
-        operator_public_key: The operator's public key (fetched from
-                             their well-known URL or cached)
-        required_scope:      If set, agent must have declared this scope
-        max_age_seconds:     How fresh the DPoP proof must be (default 60s)
-        cache:               Replay cache. Defaults to in-memory cache.
-                             Pass a RedisCache in production.
+        software_statement:   The JWT from the agent's identity.py
+        dpop_proof:           The JWT from the agent's dpop.py
+        method:               HTTP method of this request e.g. "GET"
+        uri:                  Full URI of this request
+        operator_public_key:  The operator's public key (fetched from
+                              their well-known URL or cached)
+        required_scope:       If set, agent must have declared this scope
+        max_age_seconds:      How fresh the DPoP proof must be (default 60s)
+        cache:                Replay cache. Defaults to in-memory cache.
+                              Pass a RedisCache in production.
+        body:                 Raw request body bytes. If provided alongside
+                              signature_input / signature / content_digest_header,
+                              the RFC 9421 HTTP Message Signature is verified.
+        signature_input:      Value of the Signature-Input header (RFC 9421)
+        signature:            Value of the Signature header (RFC 9421)
+        content_digest_header: Value of the Content-Digest header (RFC 9530)
+        nonce_store:          If provided, the DPoP proof must contain a "nonce"
+                              claim that was issued by this store and hasn't been
+                              consumed yet. Replaces timestamp-based freshness
+                              so replay protection works correctly with clock drift.
 
     Returns:
         VerifiedAgent on success, VerificationError on failure.
@@ -112,12 +128,35 @@ def verify_agent_request(
 
     # Step 4: Verify the DPoP proof
     dpop_result = _verify_dpop_proof(
-        dpop_proof, method, uri, max_age_seconds, replay_cache
+        dpop_proof, method, uri, max_age_seconds, replay_cache, nonce_store
     )
     if isinstance(dpop_result, VerificationError):
         return dpop_result
 
-    # Step 5: All checks passed — return verified agent info
+    # Step 5: Verify RFC 9421 body signature if the client supplied one.
+    # All four values must be present to enable body verification.
+    if body is not None and signature_input is not None and signature is not None and content_digest_header is not None:
+        # Extract the agent's public key from the DPoP proof — the same key
+        # must have signed the HTTP Message Signature.
+        try:
+            agent_pub_key = extract_public_key_from_dpop(dpop_proof)
+        except Exception as e:
+            return VerificationError(f"Could not extract agent key for body verification: {e}")
+
+        body_sig_error = verify_request_signature(
+            public_key=agent_pub_key,
+            method=method,
+            uri=uri,
+            body=body,
+            signature_input=signature_input,
+            signature=signature,
+            content_digest_header=content_digest_header,
+            max_age_seconds=max_age_seconds,
+        )
+        if body_sig_error:
+            return VerificationError(body_sig_error)
+
+    # Step 6: All checks passed — return verified agent info
     scopes = stmt_result.get("scope", "").split()
     return VerifiedAgent(
         operator_domain=stmt_result["iss"],
@@ -170,6 +209,7 @@ def _verify_dpop_proof(
     uri: str,
     max_age_seconds: int,
     cache: ReplayCache,
+    nonce_store: Optional[NonceStore] = None,
 ) -> dict | VerificationError:
     """Verify a DPoP proof JWT."""
     parts = dpop_proof.split(".")
@@ -238,5 +278,22 @@ def _verify_dpop_proof(
         return VerificationError(
             "DPoP proof has already been used — possible replay attack"
         )
+
+    # Check server-issued nonce when a nonce store is provided.
+    # The nonce claim replaces timestamp-based freshness: the server knows
+    # the request is fresh because it issued the nonce itself, so clock
+    # drift between nodes cannot create false positives or bypass the check.
+    if nonce_store is not None:
+        nonce = payload.get("nonce")
+        if not nonce:
+            return VerificationError(
+                "DPoP proof missing nonce claim — "
+                "obtain a nonce from the server before making this request"
+            )
+        if not nonce_store.consume_nonce(nonce):
+            return VerificationError(
+                "DPoP proof nonce is invalid, already used, or expired — "
+                "request a fresh nonce from the server"
+            )
 
     return payload

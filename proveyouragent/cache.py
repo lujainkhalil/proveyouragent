@@ -22,6 +22,7 @@ Usage:
     cache = RedisCache(url="redis://localhost:6379")
 """
 
+import os
 import time
 from abc import ABC, abstractmethod
 from threading import Lock
@@ -108,6 +109,82 @@ class MemoryCache(ReplayCache):
         with self._lock:
             self._evict_expired()
             return len(self._store)
+
+
+class NonceStore(ABC):
+    """
+    Abstract store for server-issued DPoP nonces.
+
+    Flow:
+      1. Client asks the server for a nonce (or server sends one proactively
+         in a WWW-Authenticate / DPoP-Nonce response header).
+      2. Server calls issue_nonce() and returns the value to the client.
+      3. Client includes the nonce in its DPoP proof's "nonce" claim.
+      4. Server calls consume_nonce(nonce) — returns True if the nonce was
+         issued and hasn't been used yet (and marks it used). Returns False
+         otherwise (not issued, already consumed, or expired).
+
+    This replaces timestamp-based freshness: the nonce IS the proof that
+    this is a fresh request, so clock drift between nodes is irrelevant.
+    """
+
+    @abstractmethod
+    def issue_nonce(self, ttl_seconds: int = 300) -> str:
+        """
+        Generate and store a new single-use nonce.
+        Returns the nonce string the client should embed in its DPoP proof.
+        """
+        ...
+
+    @abstractmethod
+    def consume_nonce(self, nonce: str) -> bool:
+        """
+        Validate and consume a nonce.
+        Returns True if the nonce was valid and unused (and marks it used).
+        Returns False if the nonce is unknown, already used, or expired.
+        """
+        ...
+
+
+class MemoryNonceStore(NonceStore):
+    """
+    In-memory nonce store for development and single-process deployments.
+
+    Each nonce is a 32-byte cryptographically random hex string.
+    Nonces are single-use and expire after ttl_seconds.
+    """
+
+    def __init__(self):
+        # Maps nonce -> expiry timestamp
+        self._pending: dict[str, float] = {}
+        self._lock = Lock()
+
+    def issue_nonce(self, ttl_seconds: int = 300) -> str:
+        nonce = os.urandom(32).hex()
+        with self._lock:
+            self._evict_expired()
+            self._pending[nonce] = time.time() + ttl_seconds
+        return nonce
+
+    def consume_nonce(self, nonce: str) -> bool:
+        with self._lock:
+            self._evict_expired()
+            if nonce not in self._pending:
+                return False
+            del self._pending[nonce]
+            return True
+
+    def _evict_expired(self) -> None:
+        now = time.time()
+        expired = [n for n, exp in self._pending.items() if exp < now]
+        for n in expired:
+            del self._pending[n]
+
+    def pending_count(self) -> int:
+        """How many nonces are outstanding. Useful for testing."""
+        with self._lock:
+            self._evict_expired()
+            return len(self._pending)
 
 
 class RedisCache(ReplayCache):

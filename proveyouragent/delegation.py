@@ -42,7 +42,9 @@ import json
 import time
 import uuid
 import base64
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from threading import Lock
 from typing import Optional, Callable
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -51,6 +53,41 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from cryptography.exceptions import InvalidSignature
 from proveyouragent.keypair import public_key_to_b64
 from proveyouragent.identity import decode_software_statement
+
+
+class RevocationRegistry(ABC):
+    """
+    Abstract registry for revoked delegation token JTIs.
+
+    Revoking a token's JTI invalidates that token and all tokens downstream
+    of it, because every child token carries the full ancestor_jtis list.
+    """
+
+    @abstractmethod
+    def revoke(self, jti: str) -> None:
+        """Mark a token JTI as revoked."""
+        ...
+
+    @abstractmethod
+    def is_revoked(self, jti: str) -> bool:
+        """Return True if this JTI has been revoked."""
+        ...
+
+
+class MemoryRevocationRegistry(RevocationRegistry):
+    """In-memory revocation registry. Fine for development and single-process use."""
+
+    def __init__(self):
+        self._revoked: set[str] = set()
+        self._lock = Lock()
+
+    def revoke(self, jti: str) -> None:
+        with self._lock:
+            self._revoked.add(jti)
+
+    def is_revoked(self, jti: str) -> bool:
+        with self._lock:
+            return jti in self._revoked
 
 
 @dataclass
@@ -127,6 +164,8 @@ def create_root_mandate(
 
         # No parent — this is the root
         "parent_jti": None,
+        # Full ancestry list for revocation checking without needing parent tokens
+        "ancestor_jtis": [],
     }
 
     return _sign_delegation(payload, private_key)
@@ -217,6 +256,9 @@ def create_delegation(
         # Cryptographic link to parent
         "parent_jti": parent["jti"],
         "parent_hash": _hash_token(parent_token),
+        # Full ancestry list — each child inherits parent's ancestors plus parent's own jti.
+        # This lets a verifier check revocation of the entire chain from the leaf token alone.
+        "ancestor_jtis": [*parent.get("ancestor_jtis", []), parent["jti"]],
     }
 
     return _sign_delegation(payload, delegator_key)
@@ -227,17 +269,21 @@ def verify_delegation_chain(
     required_scope: str,
     get_public_key: Callable[[str], Optional[Ed25519PublicKey]],
     max_depth: int = 5,
+    revocation_registry: Optional[RevocationRegistry] = None,
 ) -> DelegationToken | DelegationError:
     """
     Verify a delegation token and its entire chain.
 
     Args:
-        token:           The delegation token to verify
-        required_scope:  The scope this request requires
-        get_public_key:  A function that takes an agent_id or operator_domain
-                         and returns their Ed25519PublicKey.
-                         This is how you plug in your key store.
-        max_depth:       Maximum allowed chain depth (default 5)
+        token:                The delegation token to verify
+        required_scope:       The scope this request requires
+        get_public_key:       A function that takes an agent_id or operator_domain
+                              and returns their Ed25519PublicKey.
+        max_depth:            Maximum allowed chain depth (default 5)
+        revocation_registry:  Optional registry for per-token revocation.
+                              If provided, the token itself and all ancestors
+                              are checked. Revoking any ancestor invalidates
+                              all downstream tokens automatically.
 
     Returns:
         DelegationToken on success, DelegationError on failure.
@@ -256,6 +302,15 @@ def verify_delegation_chain(
         return DelegationError(
             f"Delegation chain too deep: {payload['depth']} > {max_depth}"
         )
+
+    # Check revocation — inspect this token and every ancestor
+    if revocation_registry is not None:
+        jtis_to_check = [payload["jti"], *payload.get("ancestor_jtis", [])]
+        for jti in jtis_to_check:
+            if revocation_registry.is_revoked(jti):
+                return DelegationError(
+                    f"Delegation token has been revoked (jti={jti})"
+                )
 
     # Check required scope
     granted_scopes = set(payload["scope"].split())

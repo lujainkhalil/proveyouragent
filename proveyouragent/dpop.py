@@ -37,6 +37,7 @@ def create_dpop_proof(
     method: str,
     uri: str,
     access_token: str | None = None,
+    nonce: str | None = None,
 ) -> str:
     """
     Create a DPoP proof JWT for a specific HTTP request.
@@ -49,6 +50,9 @@ def create_dpop_proof(
         method:         HTTP method e.g. "GET", "POST"
         uri:            Full URI e.g. "https://api.acme.com/invoices"
         access_token:   If present, binds this proof to a specific token
+        nonce:          Server-issued nonce for replay protection without
+                        relying on clock synchronisation. Obtain from the
+                        server's nonce endpoint or DPoP-Nonce response header.
 
     Returns:
         A DPoP proof JWT to include as the DPoP header in the request.
@@ -83,6 +87,12 @@ def create_dpop_proof(
         payload["ath"] = base64.urlsafe_b64encode(
             token_hash
         ).rstrip(b"=").decode()
+
+    # Include server-issued nonce when provided.
+    # The server will validate that it issued this nonce and that it hasn't
+    # been used before, replacing timestamp-based freshness checks.
+    if nonce:
+        payload["nonce"] = nonce
 
     return _sign_dpop_jwt(header, payload, private_key)
 

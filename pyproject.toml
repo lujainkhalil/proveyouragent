@@ -1,41 +1,89 @@
+
 [build-system]
+
 requires = ["setuptools>=68", "wheel"]
+
 build-backend = "setuptools.build_meta"
 
 [project]
+
 name = "proveyouragent"
-version = "0.1.0"
-description = "Cryptographic identity and trust for AI agents"
-readme = "README.md"
-requires-python = ">=3.10"
-license = {text = "MIT"}
-keywords = ["ai", "agents", "identity", "security", "authentication", "dpop", "trust"]
-classifiers = [
-    "Development Status :: 3 - Alpha",
-    "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
-    "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Topic :: Security :: Cryptography",
-    "Topic :: Software Development :: Libraries :: Python Modules",
+
+version = "0.1.1"
+
+description = "Accountability infrastructure for AI agents"
+
+authors = [
+
+    {name = "Lujain Khalil", email = "lujainasharfkhalil@gmail.com"}
+
 ]
+
+readme = "README.md"
+
+license = {text = "MIT"}
+
+requires-python = ">=3.10"
+
+keywords = ["ai", "agents", "identity", "security", "authentication", "dpop", "trust"]
+
+classifiers = [
+
+    "Development Status :: 3 - Alpha",
+
+    "Intended Audience :: Developers",
+
+    "License :: OSI Approved :: MIT License",
+
+    "Programming Language :: Python :: 3",
+
+    "Programming Language :: Python :: 3.10",
+
+    "Programming Language :: Python :: 3.11",
+
+    "Programming Language :: Python :: 3.12",
+
+    "Topic :: Security :: Cryptography",
+
+    "Topic :: Software Development :: Libraries :: Python Modules",
+
+]
+
 dependencies = [
+
     "cryptography>=41.0",
+
     "pyjwt>=2.8",
+
     "fastapi>=0.100",
+
     "uvicorn>=0.23",
+
     "httpx>=0.24",
+
 ]
 
 [project.optional-dependencies]
+
 redis = ["redis>=5.0"]
+
 dev = ["pytest>=7.0", "httpx>=0.24"]
 
+[project.urls]
+
+Homepage = "https://github.com/lujainkhalil/proveyouragent"
+
+Repository = "https://github.com/lujainkhalil/proveyouragent"
+
+Issues = "https://github.com/lujainkhalil/proveyouragent/issues"
+
 [tool.setuptools.packages.find]
+
 where = ["."]
+
 include = ["proveyouragent*"]
 
 [tool.pytest.ini_options]
+
 testpaths = ["tests"]
+

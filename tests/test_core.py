@@ -378,6 +378,180 @@ class TestVerification:
         assert "old" in result.reason.lower()
 
 # ─────────────────────────────────────────────
+# HTTP Message Signature tests (RFC 9421)
+# ─────────────────────────────────────────────
+
+class TestHTTPMessageSignature:
+
+    @pytest.fixture
+    def kp(self):
+        return generate_keypair()
+
+    @pytest.fixture
+    def body(self):
+        return b'{"task": "summarise document"}'
+
+    @pytest.fixture
+    def sig_headers(self, kp, body):
+        from proveyouragent.http_sig import sign_request
+        return sign_request(kp, "POST", "https://api.acme.com/tasks", body, key_id="test-agent")
+
+    def test_sign_produces_three_headers(self, sig_headers):
+        assert "Content-Digest" in sig_headers
+        assert "Signature-Input" in sig_headers
+        assert "Signature" in sig_headers
+
+    def test_content_digest_format(self, sig_headers):
+        assert sig_headers["Content-Digest"].startswith("sha-256=:")
+        assert sig_headers["Content-Digest"].endswith(":")
+
+    def test_signature_input_contains_covered_components(self, sig_headers):
+        si = sig_headers["Signature-Input"]
+        assert "@method" in si
+        assert "@target-uri" in si
+        assert "content-digest" in si
+
+    def test_valid_signature_verifies(self, kp, body, sig_headers):
+        from proveyouragent.http_sig import verify_request_signature
+        error = verify_request_signature(
+            public_key=kp.public_key(),
+            method="POST",
+            uri="https://api.acme.com/tasks",
+            body=body,
+            signature_input=sig_headers["Signature-Input"],
+            signature=sig_headers["Signature"],
+            content_digest_header=sig_headers["Content-Digest"],
+        )
+        assert error is None
+
+    def test_tampered_body_detected(self, kp, body, sig_headers):
+        from proveyouragent.http_sig import verify_request_signature
+        error = verify_request_signature(
+            public_key=kp.public_key(),
+            method="POST",
+            uri="https://api.acme.com/tasks",
+            body=b'{"task": "delete everything"}',  # tampered
+            signature_input=sig_headers["Signature-Input"],
+            signature=sig_headers["Signature"],
+            content_digest_header=sig_headers["Content-Digest"],
+        )
+        assert error is not None
+        assert "mismatch" in error.lower() or "digest" in error.lower()
+
+    def test_tampered_signature_detected(self, kp, body, sig_headers):
+        from proveyouragent.http_sig import verify_request_signature
+        bad_sig = sig_headers["Signature"][:-4] + "AAAA:"
+        error = verify_request_signature(
+            public_key=kp.public_key(),
+            method="POST",
+            uri="https://api.acme.com/tasks",
+            body=body,
+            signature_input=sig_headers["Signature-Input"],
+            signature=bad_sig,
+            content_digest_header=sig_headers["Content-Digest"],
+        )
+        assert error is not None
+
+    def test_wrong_method_detected(self, kp, body, sig_headers):
+        from proveyouragent.http_sig import verify_request_signature
+        # Signature was for POST; verifier receives GET
+        error = verify_request_signature(
+            public_key=kp.public_key(),
+            method="GET",
+            uri="https://api.acme.com/tasks",
+            body=body,
+            signature_input=sig_headers["Signature-Input"],
+            signature=sig_headers["Signature"],
+            content_digest_header=sig_headers["Content-Digest"],
+        )
+        assert error is not None
+
+    def test_wrong_uri_detected(self, kp, body, sig_headers):
+        from proveyouragent.http_sig import verify_request_signature
+        error = verify_request_signature(
+            public_key=kp.public_key(),
+            method="POST",
+            uri="https://api.acme.com/other-endpoint",
+            body=body,
+            signature_input=sig_headers["Signature-Input"],
+            signature=sig_headers["Signature"],
+            content_digest_header=sig_headers["Content-Digest"],
+        )
+        assert error is not None
+
+    def test_wrong_key_detected(self, kp, body, sig_headers):
+        from proveyouragent.http_sig import verify_request_signature
+        wrong_pub = generate_keypair().public_key()
+        error = verify_request_signature(
+            public_key=wrong_pub,
+            method="POST",
+            uri="https://api.acme.com/tasks",
+            body=body,
+            signature_input=sig_headers["Signature-Input"],
+            signature=sig_headers["Signature"],
+            content_digest_header=sig_headers["Content-Digest"],
+        )
+        assert error is not None
+
+    def test_verify_agent_request_with_body_passes(self, kp, body, sig_headers):
+        stmt = create_software_statement(
+            kp, "acme.com", "test-agent", "1.0.0", ["tasks:write"]
+        )
+        proof = create_dpop_proof(kp, "POST", "https://api.acme.com/tasks")
+        from proveyouragent.cache import MemoryCache
+        result = verify_agent_request(
+            software_statement=stmt,
+            dpop_proof=proof,
+            method="POST",
+            uri="https://api.acme.com/tasks",
+            operator_public_key=kp.public_key(),
+            cache=MemoryCache(),
+            body=body,
+            signature_input=sig_headers["Signature-Input"],
+            signature=sig_headers["Signature"],
+            content_digest_header=sig_headers["Content-Digest"],
+        )
+        assert isinstance(result, VerifiedAgent)
+
+    def test_verify_agent_request_with_tampered_body_blocked(self, kp, body, sig_headers):
+        stmt = create_software_statement(
+            kp, "acme.com", "test-agent", "1.0.0", ["tasks:write"]
+        )
+        proof = create_dpop_proof(kp, "POST", "https://api.acme.com/tasks")
+        from proveyouragent.cache import MemoryCache
+        result = verify_agent_request(
+            software_statement=stmt,
+            dpop_proof=proof,
+            method="POST",
+            uri="https://api.acme.com/tasks",
+            operator_public_key=kp.public_key(),
+            cache=MemoryCache(),
+            body=b'{"task": "malicious payload"}',  # tampered after signing
+            signature_input=sig_headers["Signature-Input"],
+            signature=sig_headers["Signature"],
+            content_digest_header=sig_headers["Content-Digest"],
+        )
+        assert isinstance(result, VerificationError)
+
+    def test_verify_agent_request_without_body_still_works(self, kp):
+        stmt = create_software_statement(
+            kp, "acme.com", "test-agent", "1.0.0", ["invoices:read"]
+        )
+        proof = create_dpop_proof(kp, "GET", "https://api.acme.com/invoices")
+        from proveyouragent.cache import MemoryCache
+        result = verify_agent_request(
+            software_statement=stmt,
+            dpop_proof=proof,
+            method="GET",
+            uri="https://api.acme.com/invoices",
+            operator_public_key=kp.public_key(),
+            cache=MemoryCache(),
+            # No body / signature args — body signing is optional
+        )
+        assert isinstance(result, VerifiedAgent)
+
+
+# ─────────────────────────────────────────────
 # Cache tests
 # ─────────────────────────────────────────────
 
@@ -442,6 +616,137 @@ class TestMemoryCache:
             statement, proof, method, uri, public_key, cache=cache2
         )
         assert isinstance(r2, VerifiedAgent)
+
+# ─────────────────────────────────────────────
+# Nonce store tests
+# ─────────────────────────────────────────────
+
+class TestNonce:
+
+    def test_issue_returns_non_empty_string(self):
+        from proveyouragent.cache import MemoryNonceStore
+        store = MemoryNonceStore()
+        nonce = store.issue_nonce()
+        assert isinstance(nonce, str) and len(nonce) > 0
+
+    def test_two_nonces_are_unique(self):
+        from proveyouragent.cache import MemoryNonceStore
+        store = MemoryNonceStore()
+        assert store.issue_nonce() != store.issue_nonce()
+
+    def test_consume_valid_nonce_returns_true(self):
+        from proveyouragent.cache import MemoryNonceStore
+        store = MemoryNonceStore()
+        nonce = store.issue_nonce()
+        assert store.consume_nonce(nonce) is True
+
+    def test_consume_removes_nonce(self):
+        from proveyouragent.cache import MemoryNonceStore
+        store = MemoryNonceStore()
+        nonce = store.issue_nonce()
+        store.consume_nonce(nonce)
+        assert store.consume_nonce(nonce) is False
+
+    def test_consume_unknown_nonce_returns_false(self):
+        from proveyouragent.cache import MemoryNonceStore
+        store = MemoryNonceStore()
+        assert store.consume_nonce("not-a-real-nonce") is False
+
+    def test_expired_nonce_returns_false(self):
+        from proveyouragent.cache import MemoryNonceStore
+        store = MemoryNonceStore()
+        nonce = store.issue_nonce(ttl_seconds=-1)  # already expired
+        assert store.consume_nonce(nonce) is False
+
+    def test_pending_count_decrements_after_consume(self):
+        from proveyouragent.cache import MemoryNonceStore
+        store = MemoryNonceStore()
+        n1 = store.issue_nonce()
+        store.issue_nonce()
+        assert store.pending_count() == 2
+        store.consume_nonce(n1)
+        assert store.pending_count() == 1
+
+    def test_dpop_proof_with_nonce_accepted(self, keypair, public_key, statement, method, uri):
+        from proveyouragent.cache import MemoryNonceStore, MemoryCache
+        store = MemoryNonceStore()
+        nonce = store.issue_nonce()
+        proof = create_dpop_proof(keypair, method, uri, nonce=nonce)
+        result = verify_agent_request(
+            software_statement=statement,
+            dpop_proof=proof,
+            method=method,
+            uri=uri,
+            operator_public_key=public_key,
+            cache=MemoryCache(),
+            nonce_store=store,
+        )
+        assert isinstance(result, VerifiedAgent)
+
+    def test_dpop_proof_without_nonce_blocked_when_required(
+        self, keypair, public_key, statement, method, uri
+    ):
+        from proveyouragent.cache import MemoryNonceStore, MemoryCache
+        store = MemoryNonceStore()
+        store.issue_nonce()  # server issued one, but client didn't use it
+        proof = create_dpop_proof(keypair, method, uri)  # no nonce
+        result = verify_agent_request(
+            software_statement=statement,
+            dpop_proof=proof,
+            method=method,
+            uri=uri,
+            operator_public_key=public_key,
+            cache=MemoryCache(),
+            nonce_store=store,
+        )
+        assert isinstance(result, VerificationError)
+        assert "nonce" in result.reason.lower()
+
+    def test_replayed_nonce_blocked(self, keypair, public_key, statement, method, uri):
+        from proveyouragent.cache import MemoryNonceStore, MemoryCache
+        store = MemoryNonceStore()
+        nonce = store.issue_nonce()
+        proof = create_dpop_proof(keypair, method, uri, nonce=nonce)
+
+        # First request succeeds and consumes the nonce
+        r1 = verify_agent_request(
+            statement, proof, method, uri, public_key,
+            cache=MemoryCache(), nonce_store=store,
+        )
+        assert isinstance(r1, VerifiedAgent)
+
+        # Second request with same nonce (and same proof) is blocked
+        r2 = verify_agent_request(
+            statement, proof, method, uri, public_key,
+            cache=MemoryCache(),  # fresh jti cache so only nonce stops it
+            nonce_store=store,
+        )
+        assert isinstance(r2, VerificationError)
+        assert "nonce" in r2.reason.lower()
+
+    def test_fabricated_nonce_blocked(self, keypair, public_key, statement, method, uri):
+        from proveyouragent.cache import MemoryNonceStore, MemoryCache
+        store = MemoryNonceStore()
+        # Client fabricates a nonce without getting one from the server
+        proof = create_dpop_proof(keypair, method, uri, nonce="i-made-this-up")
+        result = verify_agent_request(
+            statement, proof, method, uri, public_key,
+            cache=MemoryCache(), nonce_store=store,
+        )
+        assert isinstance(result, VerificationError)
+        assert "nonce" in result.reason.lower()
+
+    def test_no_nonce_store_ignores_nonce_claim(self, keypair, public_key, statement, method, uri):
+        from proveyouragent.cache import MemoryCache
+        # nonce in proof is harmless if server isn't checking it
+        proof = create_dpop_proof(keypair, method, uri, nonce="some-nonce")
+        result = verify_agent_request(
+            statement, proof, method, uri, public_key,
+            cache=MemoryCache(),
+            # no nonce_store — backwards-compatible behaviour
+        )
+        assert isinstance(result, VerifiedAgent)
+
 
 # ─────────────────────────────────────────────
 # Delegation chain tests
@@ -720,4 +1025,128 @@ class TestDelegation:
             max_depth=0,  # depth 1 exceeds max of 0
         )
         assert isinstance(result, DelegationError)
-        assert "deep" in result.reason.lower()                        
+        assert "deep" in result.reason.lower()
+
+    # ── Revocation tests ──────────────────────────────────────────────────────
+
+    def _make_child_token(self, orch_key, sub_key, orch_stmt, root):
+        from proveyouragent.delegation import create_delegation
+        from proveyouragent.keypair import public_key_to_b64
+        return create_delegation(
+            delegator_key=orch_key,
+            delegator_statement=orch_stmt,
+            delegate_agent_id="acme.com/sub-agent",
+            delegate_public_key_b64=public_key_to_b64(sub_key.public_key()),
+            scopes=["invoices:read"],
+            parent_token=root,
+            human_principal="alice@acme.com",
+        )
+
+    def test_no_registry_passes_without_revocation(
+        self, orch_key, sub_key, orch_stmt, root, key_resolver
+    ):
+        from proveyouragent.delegation import verify_delegation_chain, DelegationToken
+        token = self._make_child_token(orch_key, sub_key, orch_stmt, root)
+        result = verify_delegation_chain(token, "invoices:read", key_resolver)
+        assert isinstance(result, DelegationToken)
+
+    def test_revoking_leaf_token_blocks_it(
+        self, orch_key, sub_key, orch_stmt, root, key_resolver
+    ):
+        from proveyouragent.delegation import (
+            verify_delegation_chain, _decode_delegation,
+            DelegationError, MemoryRevocationRegistry,
+        )
+        registry = MemoryRevocationRegistry()
+        token = self._make_child_token(orch_key, sub_key, orch_stmt, root)
+        jti = _decode_delegation(token)["jti"]
+        registry.revoke(jti)
+        result = verify_delegation_chain(
+            token, "invoices:read", key_resolver, revocation_registry=registry
+        )
+        assert isinstance(result, DelegationError)
+        assert "revoked" in result.reason.lower()
+
+    def test_revoking_root_blocks_child(
+        self, orch_key, sub_key, orch_stmt, root, key_resolver
+    ):
+        from proveyouragent.delegation import (
+            verify_delegation_chain, _decode_delegation,
+            DelegationError, MemoryRevocationRegistry,
+        )
+        registry = MemoryRevocationRegistry()
+        token = self._make_child_token(orch_key, sub_key, orch_stmt, root)
+        # Revoke the ROOT mandate — child's ancestor_jtis includes root's jti
+        root_jti = _decode_delegation(root)["jti"]
+        registry.revoke(root_jti)
+        result = verify_delegation_chain(
+            token, "invoices:read", key_resolver, revocation_registry=registry
+        )
+        assert isinstance(result, DelegationError)
+        assert "revoked" in result.reason.lower()
+
+    def test_revocation_does_not_affect_sibling_chain(
+        self, orch_key, sub_key, orch_stmt, root, key_resolver
+    ):
+        from proveyouragent.delegation import (
+            create_delegation, verify_delegation_chain, _decode_delegation,
+            DelegationToken, DelegationError, MemoryRevocationRegistry,
+        )
+        from proveyouragent.keypair import generate_keypair, public_key_to_b64
+        registry = MemoryRevocationRegistry()
+
+        sibling_key = generate_keypair()
+        token_a = self._make_child_token(orch_key, sub_key, orch_stmt, root)
+        token_b = create_delegation(
+            delegator_key=orch_key,
+            delegator_statement=orch_stmt,
+            delegate_agent_id="acme.com/other-agent",
+            delegate_public_key_b64=public_key_to_b64(sibling_key.public_key()),
+            scopes=["invoices:read"],
+            parent_token=root,
+            human_principal="alice@acme.com",
+        )
+
+        # Revoke token_a's jti
+        jti_a = _decode_delegation(token_a)["jti"]
+        registry.revoke(jti_a)
+
+        # token_a is blocked
+        r_a = verify_delegation_chain(
+            token_a, "invoices:read", key_resolver, revocation_registry=registry
+        )
+        assert isinstance(r_a, DelegationError)
+
+        # token_b (sibling, different chain) is unaffected
+        key_resolver_extended = lambda aid: {
+            "acme.com": orch_key.public_key(),
+            "acme.com/orchestrator": orch_key.public_key(),
+            "acme.com/sub-agent": sub_key.public_key(),
+            "acme.com/other-agent": sibling_key.public_key(),
+        }.get(aid)
+        r_b = verify_delegation_chain(
+            token_b, "invoices:read", key_resolver_extended, revocation_registry=registry
+        )
+        assert isinstance(r_b, DelegationToken)
+
+    def test_child_carries_ancestor_jtis(
+        self, orch_key, sub_key, orch_stmt, root
+    ):
+        from proveyouragent.delegation import _decode_delegation
+        token = self._make_child_token(orch_key, sub_key, orch_stmt, root)
+        root_jti = _decode_delegation(root)["jti"]
+        child_payload = _decode_delegation(token)
+        assert root_jti in child_payload["ancestor_jtis"]
+
+    def test_unrevoked_token_passes_with_registry(
+        self, orch_key, sub_key, orch_stmt, root, key_resolver
+    ):
+        from proveyouragent.delegation import (
+            verify_delegation_chain, DelegationToken, MemoryRevocationRegistry,
+        )
+        registry = MemoryRevocationRegistry()  # nothing revoked
+        token = self._make_child_token(orch_key, sub_key, orch_stmt, root)
+        result = verify_delegation_chain(
+            token, "invoices:read", key_resolver, revocation_registry=registry
+        )
+        assert isinstance(result, DelegationToken)                        
