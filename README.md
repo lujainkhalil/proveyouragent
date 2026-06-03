@@ -4,7 +4,7 @@ Accountability infrastructure for AI agents. Prove who acted, under what authori
 
 proveyouragent gives each agent a keypair, a signed identity document, and a way to prove on every request that the request actually came from that agent. Services verify agent requests before processing them. Stolen tokens are useless without the private key.
 
-Transport-agnostic. Built on Ed25519, OAuth 2.0 Dynamic Client Registration (RFC 7591), and DPoP (RFC 9449). No blockchain, no DID infrastructure — DNS is the trust anchor.
+Transport-agnostic. Built on Ed25519, OAuth 2.0 Dynamic Client Registration (RFC 7591), and DPoP (RFC 9449). No blockchain, no DID infrastructure. DNS is the trust anchor.
 
 ---
 
@@ -79,6 +79,21 @@ def list_invoices(request: Request):
     agent = verify_agent(request, required_scope="invoices:read")
     return {"agent": agent.agent_name, "invoices": [...]}
 ```
+
+**Or use agentis-verify to check requests against the Agentis registry:**
+
+```python
+from agentis_verify import AgentisMiddleware, verify_agent
+
+app.add_middleware(AgentisMiddleware)
+
+@app.get("/invoices")
+async def list_invoices(request: Request):
+    agent = await verify_agent(request)
+    return {"agent": agent.verified_name, "invoices": [...]}
+```
+
+See [agentis-verify](https://pypi.org/project/agentis-verify/) for the full middleware docs.
 
 ---
 
@@ -370,11 +385,17 @@ pytest tests/ -v
 
 ---
 
-## Part of Agentis
+## The Agentis ecosystem
 
-proveyouragent is the request-signing layer of [Agentis](https://agentis.dev) — a trust and identity platform for AI agents. Agentis handles organisation verification, DID issuance, the public agent registry, and the verifiable audit layer. proveyouragent handles cryptographic request signing.
+proveyouragent is the request-signing layer of the Agentis ecosystem.
 
-Use proveyouragent standalone for within-operator agent authentication. Use Agentis when you need cross-organisation trust, a public agent registry, or an independently verifiable audit trail.
+**[Agentis](https://agentis-id.vercel.app)** handles organisation verification, DID issuance, A2A Agent Card support, the public agent registry, and the verifiable audit layer.
+
+**[agentis-verify](https://pypi.org/project/agentis-verify/)** is the server-side middleware that verifies incoming agent requests against the Agentis registry. Use it instead of managing public keys yourself.
+
+**[agentis-quickstart](https://github.com/lujainkhalil/agentis-quickstart)** is a complete working example showing all three components working together end to end.
+
+Use proveyouragent standalone for within-operator agent authentication. Use the full Agentis stack when you need cross-organisation trust, a public agent registry, or an independently verifiable audit trail.
 
 See the [agentis-quickstart](https://github.com/lujainkhalil/agentis-quickstart) 
 repo for a complete working example of proveyouragent and 
