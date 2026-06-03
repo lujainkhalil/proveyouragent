@@ -376,6 +376,10 @@ proveyouragent is the request-signing layer of [Agentis](https://agentis.dev) â€
 
 Use proveyouragent standalone for within-operator agent authentication. Use Agentis when you need cross-organisation trust, a public agent registry, or an independently verifiable audit trail.
 
+See the [agentis-quickstart](https://github.com/lujainkhalil/agentis-quickstart) 
+repo for a complete working example of proveyouragent and 
+Agentis working together end to end.
+
 ---
 
 ## Changelog
